@@ -667,6 +667,7 @@ export class OrbRuntime {
         const epoch = this.turnEpoch
         this.run('stop', () => this.stopTurn(epoch))
       },
+      newChat: () => { this.newChatFromVoice() },
     })
     this.voiceDownloads = new VoiceDownloads(() => ({
       kws: dshHomePath('dsh-orb', 'voice', 'kws'),
@@ -1058,7 +1059,7 @@ export class OrbRuntime {
     // reload. The page starts with no hold, so say what the current speaker wants.
     this.send(socket, { type: 'voice-hold', hold: this.voice.holdState() })
     // A reloaded page starts with the meter hidden. Tell it what the microphone is doing.
-    this.send(socket, { type: 'voice-mode', mode: this.voice.listenMode() })
+    this.send(socket, { type: 'voice-mode', mode: this.voice.listenMode(), ...this.voice.voiceGuide() })
     this.send(socket, { type: 'voice-level', value: 0 })
     this.send(socket, { type: 'voice-speech', open: this.voice.speaking() })
     if (Object.keys(this.appearance).length > 0) this.send(socket, { type: 'appearance', ...this.appearance })
@@ -1169,6 +1170,17 @@ export class OrbRuntime {
     this.lastUserBlockKey = key
     this.block(key, 'user', trimmed, false, 'set')
     await this.preempt(trimmed, key)
+  }
+
+  /**
+   * 语音说出口令后新开一个对话窗口。
+   *
+   * force=true 的语义和球面板上的「+」按钮一样：先停掉正在跑的这一轮再换会话。
+   * 语音可能在执行中说出这句，所以这里必须走 force 那条路，否则旧任务还在跑，
+   * 新窗口会和它抢同一个会话。
+   */
+  private newChatFromVoice(): void {
+    this.run('new', () => this.newSession(true))
   }
 
   /** Start the command waiting for the old turn's turn/end. */
@@ -2500,7 +2512,7 @@ export class OrbRuntime {
       return
     }
     if (record.type === 'new') {
-      this.run('new', () => this.newSession())
+      this.run('new', () => this.newSession(record.force === true))
       return
     }
     const preset = record.preset
@@ -2784,7 +2796,15 @@ export class OrbRuntime {
     this.finishTurn()
   }
 
-  private async newSession(): Promise<void> {
+  private async newSession(force = false): Promise<void> {
+    if (this.turnRunning && force) {
+      // 只有明确带 force 的「新建对话」才停掉正在运行的这一轮再换会话；设置项等
+      // 内部调用（force=false）保持原来的安全行为，不走 stopTurn 不打断当前任务。
+      const epoch = this.turnEpoch
+      await this.stopTurn(epoch)
+      // stop 没有成功（cancel 失败，或等待期间又起了新轮）就不要换 session。
+      if (this.turnRunning || this.turnEpoch !== epoch) return
+    }
     this.failQuestion('ask_user_question was aborted before the user answered', 'ASK_ABORTED')
     this.handApprovalBack()
     // Aligned with the main window's reuseOrCreateBlank(): pressing New Chat inside a

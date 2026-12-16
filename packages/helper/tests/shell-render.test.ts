@@ -193,23 +193,27 @@ describe('agent work keeps the panel on screen', () => {
     assert.match(css, /body:not\(\.expanded\) #stop,\nbody:not\(\.running\):not\(\.voice-hold\) #stop \{\n\s+display: none;/)
   })
 
-  it('locks only the two conversation-switch controls, and only while running', () => {
+  it('locks only History while running; New Chat force-stops the turn and starts a fresh chat', () => {
     assert.match(code, /function setWorkLocked\(locked\) \{[\s\S]{0,220}document\.body\.classList\.toggle\('work-locked', locked\)/)
     // The lock follows the turn, and a transcript reset (a conversation switch) clears it.
     assert.match(code, /setWorkLocked\(running\)/)
     assert.match(code, /function clearTranscript\(\) \{[\s\S]{0,600}setRunning\(false\)/)
-    // Both controls answer a click while locked with the inline notice instead of switching.
+    // History still answers a click while locked with the inline notice instead of switching.
     assert.match(code, /historyButton\.addEventListener\('click', \(\) => \{\n\s+if \(workLocked\) \{\n\s+showHint\(messages\.workLocked\)/)
-    assert.match(code, /newConversation\.addEventListener\('click', \(\) => \{\n\s+if \(workLocked\) \{\n\s+showHint\(messages\.workLocked\)/)
+    // New Chat stays usable while locked: it warns that the task stops first and passes force.
+    assert.match(code, /newConversation\.addEventListener\('click', \(\) => \{\n\s+if \(workLocked\) showHint\(messages\.newStopping\)\n\s+setHistoryOpen\(false\)\n\s+setPermissionOpen\(false\)\n\s+api\.newSession\(workLocked === true\)/)
+    assert.equal(code.includes('showHint(messages.newLocked)'), false)
     // A notice, never a dialog, and it clears itself.
     assert.match(code, /hintTimer = setTimeout\(\(\) => \{\n\s+hintTimer = undefined\n\s+hint\.hidden = true\n\s+\}, HINT_MS\)/)
     assert.equal(code.includes('confirm('), false)
     assert.equal(code.includes('alert('), false)
   })
 
-  it('gives both locked controls a tooltip that explains the refusal', () => {
+  it('gives the locked history control a refusal tooltip and New Chat a stop-first tooltip', () => {
     assert.match(code, /historyButton\.title = workLocked \? messages\.historyLocked : messages\.history/)
-    assert.match(code, /newConversation\.title = workLocked \? messages\.newLocked : messages\.fresh/)
+    assert.match(code, /newConversation\.title = workLocked \? messages\.newAfterStop : messages\.fresh/)
+    assert.match(code, /newAfterStop: '新建对话（会先停止当前任务）'/)
+    assert.match(code, /newAfterStop: 'New chat \(stops the current task first\)'/)
     assert.match(code, /function refreshAllText\(\) \{\n\s+applyStaticText\(\)\n\s+applyLockedLabels\(\)/)
   })
 
@@ -217,7 +221,19 @@ describe('agent work keeps the panel on screen', () => {
     const html = source('../assets/floating.html')
     const css = source('../assets/floating.css')
     assert.match(html, /<p id="hint" role="status" hidden><\/p>/)
-    assert.match(css, /body\.work-locked #history,\nbody\.work-locked #new-conversation \{\n\s+opacity: 0\.45;/)
+    assert.match(css, /body\.work-locked #history \{\n\s+opacity: 0\.45;/)
+    assert.equal(css.includes('body.work-locked #new-conversation'), false)
+  })
+
+  it('carries New Chat force through preload, main and the host session switch', () => {
+    const preload = source('../preload.cjs')
+    const main = source('../src/main.ts')
+    const host = source('../../host/src/orb.ts')
+    const voice = source('../../host/src/voice.ts')
+    assert.match(preload, /newSession\(force\) \{\n\s+ipcRenderer\.send\('orb:new', force === true \? true : undefined\)/)
+    assert.match(main, /ipcMain\.on\('orb:new', \(event, force\) => \{[\s\S]{0,200}?force === true \? \{ type: 'new', force: true \} : \{ type: 'new' \}/)
+    assert.match(host, /record\.type === 'new'[\s\S]{0,120}?this\.newSession\(record\.force === true\)/)
+    assert.match(host, /private async newSession\(force = false\): Promise<void> \{[\s\S]{0,600}?await this\.stopTurn\(epoch\)/)
   })
 
   it('puts a microphone meter on the composer edge while a command is heard', () => {
@@ -235,9 +251,9 @@ describe('agent work keeps the panel on screen', () => {
     assert.match(css, /body\.running #voice-meter \{\n\s+visibility: visible;/)
     assert.match(code, /const listening = voiceMode === 'command' \|\| voiceMode === 'interject'/)
     assert.match(code, /const active = listening && expanded && !asking\(\)/)
-    assert.match(code, /const next = mode === 'command' \|\| mode === 'interject' \? mode : 'off'/)
+    assert.match(code, /const next = mode === 'command' \|\| mode === 'interject' \|\| mode === 'wake' \? mode : 'off'/)
     assert.match(code, /if \(!pinned && !pointerInside\) scheduleCollapse\(\)/)
-    assert.match(code, /api\.onVoiceMode\?\.\(\(mode\) => \{/)
+    assert.match(code, /api\.onVoiceMode\?\.\(\(mode, detail\) => \{/)
     assert.match(code, /api\.onVoiceLevel\?\.\(\(level\) => \{/)
     assert.match(preload, /onVoiceMode\(callback\)/)
     assert.match(preload, /onVoiceLevel\(callback\)/)
@@ -263,6 +279,59 @@ describe('agent work keeps the panel on screen', () => {
     assert.match(preload, /onVoiceSpeech\(callback\)/)
     assert.match(preload, /orb:voice-speech/)
     assert.match(main, /orb:voice-speech/)
+  })
+
+  it('ships a voice guide line that says whether and how the user can talk right now', () => {
+    const html = source('../assets/floating.html')
+    const css = source('../assets/floating.css')
+    const preload = source('../preload.cjs')
+    const main = source('../src/main.ts')
+    const host = source('../../host/src/orb.ts')
+    const voice = source('../../host/src/voice.ts')
+    assert.match(html, /<div id="voice-guide" role="status" aria-live="polite" aria-atomic="true" hidden><\/div>\n\s+<form id="composer">/)
+    assert.match(css, /#voice-guide \{[\s\S]{0,500}?pointer-events: none;/)
+    assert.match(css, /#voice-guide\[hidden\] \{\n\s+display: none;/)
+    assert.match(css, /body\.expand-down #voice-guide \{\n\s+order: -1;/)
+    assert.match(code, /voiceGuideCommand: '正在听你说 · 直接说，说完自动发送'/)
+    assert.match(code, /voiceGuideInterject: '正在执行 · 说「\{keyword\}」可打断并发送新指令'/)
+    assert.match(code, /voiceGuideWake: '说「\{wake\}」唤醒'/)
+    assert.match(code, /voiceGuideQuestion: '提问卡等待回答 · 语音已暂停，请在卡片上作答'/)
+    assert.match(code, /voiceGuideStopping: '已收到插话 · 正在停止当前任务…'/)
+    assert.match(code, /voiceGuideOff: 'Agent 执行中 · 当前不能语音输入（可在设置→悬浮球→语音开启）'/)
+    assert.match(code, /let voiceKeyword = '大肥鱼'/)
+    assert.match(code, /let voiceWake = '你好大肥鱼'/)
+    assert.match(code, /let voiceStopping = false/)
+    assert.match(code, /function voiceGuideState\(\) \{/)
+    assert.match(code, /if \(voiceStopping\) return \{ kind: 'stopping'/)
+    assert.match(code, /if \(voiceMode === 'command'\) \{\n\s+const hint = voiceNewChatHint\(\)/)
+    assert.match(code, /if \(voiceMode === 'interject'\) \{\n\s+const hint = voiceNewChatHint\(\)/)
+    assert.match(code, /if \(voiceMode === 'wake'\) return \{ kind: 'wake'/)
+    assert.match(code, /if \(voiceMode === 'off' && asking\(\)\) return \{ kind: 'question'/)
+    assert.match(code, /if \(voiceMode === 'off' && running\) return \{ kind: 'off'/)
+    assert.match(code, /document\.body\.classList\.toggle\('has-voice-guide', guide !== undefined\)/)
+    assert.match(code, /if \(voiceMode === 'interject' && next === 'off' && running\) voiceStopping = true/)
+    assert.match(code, /if \(detail && typeof detail === 'object'\)/)
+    assert.match(preload, /ipcRenderer\.on\('orb:voice-mode', \(_event, mode, detail\) => callback\(mode, detail\)\)/)
+    assert.match(main, /win\.webContents\.send\('orb:voice-mode', mode, detail\)/)
+    assert.match(voice, /voiceGuide\(\): \{ keyword: string, wake: string, newChat: string \}/)
+    assert.match(host, /\.\.\.this\.voice\.voiceGuide\(\)/)
+    assert.match(voice, /\.\.\.this\.voiceGuide\(\)/)
+  })
+
+  it('tells the user which word opens a new chat, in both listening modes', () => {
+    const code = source('../assets/shell.js')
+    const main = source('../src/main.ts')
+    assert.match(code, /voiceGuideNewChat: '说「\{newchat\}」可以新开一个对话窗口'/)
+    assert.match(code, /voiceGuideNewChat: 'Say “\{newchat\}” to open a new chat window'/)
+    assert.match(code, /let voiceNewChat = '新开对话'/)
+    assert.match(code, /\.replaceAll\('\{newchat\}', voiceNewChat\)/)
+    assert.match(code, /function voiceNewChatHint\(\) \{/)
+    assert.match(code, /if \(voiceNewChat === ''\) return ''/)
+    // The command and the interjection lines both carry the new-chat hint.
+    assert.match(code, /if \(voiceMode === 'command'\) \{\n\s+const hint = voiceNewChatHint\(\)/)
+    assert.match(code, /if \(voiceMode === 'interject'\) \{\n\s+const hint = voiceNewChatHint\(\)/)
+    assert.match(code, /if \(typeof detail\.newChat === 'string'\) voiceNewChat = detail\.newChat\.trim\(\)/)
+    assert.match(main, /typeof newChat === 'string' \? \{ newChat \} : \{\}/)
   })
 
   it('ships the cross-device approval card and its allow/reject bridge', () => {

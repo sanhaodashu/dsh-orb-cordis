@@ -80,6 +80,8 @@ describe('voice controller with a script child', () => {
     }
 
     await until(() => listenModes(trace).includes('wake'), () => readFileSync(trace, 'utf8'))
+    assert.deepEqual(voice.voiceGuide(), { keyword: '大肥鱼', wake: '你好大肥鱼', newChat: '新开对话' })
+    assert.equal(page.some((message) => message.type === 'voice-mode' && message.keyword === '大肥鱼' && message.wake === '你好大肥鱼'), true)
 
     emit({ type: 'wake' })
     const greeting = await speakText('我在呢')
@@ -1176,3 +1178,154 @@ describe('qwen speech readiness', () => {
   })
 })
 
+describe('new chat by voice', () => {
+  function controller(patch: Partial<typeof DEFAULT_VOICE_SETTINGS> = {}) {
+    const settings = settingsWith(patch)
+    const child = fakeChild()
+    const page: VoicePageMessage[] = []
+    let newChats = 0
+    const voice = new VoiceController({
+      settings: () => settings,
+      presence: () => ({ wake: true, asr: true, tts: true }),
+      now: () => 0,
+      send: (message) => { page.push(message) },
+      open: () => child.link,
+      newChat: () => { newChats += 1 },
+    })
+    voice.start()
+    child.emit({ type: 'mic', open: true })
+    return { child, page, voice, newChats: () => newChats }
+  }
+
+  it('opens a new chat from a command without sending the sentence to the model', () => {
+    const { child, page, voice, newChats } = controller()
+    voice.setPinned(true)
+    assert.equal(voice.listenMode(), 'command')
+    child.emit({ type: 'utterance', text: '新开对话', mode: 'command' })
+    assert.equal(newChats(), 1)
+    assert.equal(page.some((message) => message.type === 'voice-prompt'), false)
+    voice.close()
+  })
+
+  it('opens a new chat while the agent is still working', () => {
+    const { child, page, voice, newChats } = controller()
+    voice.beginTurn()
+    assert.equal(voice.listenMode(), 'interject')
+    child.emit({ type: 'utterance', text: '新开对话', mode: 'interject' })
+    assert.equal(newChats(), 1)
+    assert.equal(page.some((message) => message.type === 'voice-prompt'), false)
+    assert.equal(page.some((message) => message.type === 'unpin'), false, 'a new chat keeps the ball on its panel')
+    voice.close()
+  })
+
+  it('accepts a synonym and an ASR homophone of the keyword', () => {
+    const { child, voice, newChats } = controller({ newChatKeyword: '新开对话', newChatPhrases: ['开个新对话'] })
+    voice.setPinned(true)
+    child.emit({ type: 'utterance', text: '开个新对话', mode: 'command' })
+    child.emit({ type: 'utterance', text: '新开对化', mode: 'command' })
+    assert.equal(newChats(), 2)
+    voice.close()
+  })
+
+  it('leaves an ordinary sentence to the model', () => {
+    const { child, page, voice, newChats } = controller()
+    voice.setPinned(true)
+    child.emit({ type: 'utterance', text: '查一下今天的天气', mode: 'command' })
+    assert.equal(newChats(), 0)
+    assert.equal(page.some((message) => message.type === 'voice-prompt' && message.text === '查一下今天的天气'), true)
+    voice.close()
+  })
+
+  it('does nothing when the keyword and every synonym are empty', () => {
+    const { child, page, voice, newChats } = controller({ newChatKeyword: '', newChatPhrases: [] })
+    voice.setPinned(true)
+    child.emit({ type: 'utterance', text: '新开对话', mode: 'command' })
+    assert.equal(newChats(), 0)
+    assert.equal(page.some((message) => message.type === 'voice-prompt' && message.text === '新开对话'), true)
+    voice.close()
+  })
+
+  it('puts the keyword into the voice guide the page shows', () => {
+    const { voice } = controller()
+    assert.deepEqual(voice.voiceGuide(), { keyword: '大肥鱼', wake: '你好大肥鱼', newChat: '新开对话' })
+    voice.close()
+  })
+})
+
+describe('wake word during a turn', () => {
+  function controller(patch: Partial<typeof DEFAULT_VOICE_SETTINGS> = {}) {
+    const settings = settingsWith(patch)
+    const child = fakeChild()
+    const heard: string[] = []
+    const voice = new VoiceController({
+      settings: () => settings,
+      presence: () => ({ wake: true, asr: true, tts: true }),
+      now: () => 0,
+      send() {},
+      open: () => child.link,
+      interject: (text) => { heard.push(text) },
+    })
+    voice.start()
+    child.emit({ type: 'mic', open: true })
+    voice.setPinned(true)
+    voice.beginTurn()
+    assert.equal(voice.listenMode(), 'interject')
+    return { child, voice, heard }
+  }
+
+  it('interrupts the running turn when the wake word is spoken', () => {
+    const { child, voice, heard } = controller()
+    child.emit({ type: 'utterance', text: '你好大肥鱼', mode: 'interject' })
+    assert.deepEqual(heard, [''], 'the wake word alone interrupts without a new instruction')
+    voice.close()
+  })
+
+  it('sends the text after the wake word as the new instruction', () => {
+    const { child, voice, heard } = controller()
+    child.emit({ type: 'utterance', text: '你好大肥鱼，帮我查下天气', mode: 'interject' })
+    assert.deepEqual(heard, ['，帮我查下天气'])
+    voice.close()
+  })
+
+  it('accepts the ASR homophone of the wake word', () => {
+    const { child, voice, heard } = controller()
+    child.emit({ type: 'utterance', text: '你好大肥余', mode: 'interject' })
+    assert.equal(heard.length, 1)
+    voice.close()
+  })
+
+  it('leaves an ordinary sentence to the running turn', () => {
+    const { child, voice, heard } = controller()
+    child.emit({ type: 'utterance', text: '查一下今天的天气', mode: 'interject' })
+    assert.deepEqual(heard, [])
+    voice.close()
+  })
+
+  it('does not read a wake word when none is configured', () => {
+    const { child, voice, heard } = controller({ wakeWords: [] })
+    // The interject keyword still matches on its own; an empty wake list must not
+    // add an interruption of its own.
+    child.emit({ type: 'utterance', text: '帮我查下天气', mode: 'interject' })
+    assert.deepEqual(heard, [])
+    voice.close()
+  })
+
+  it('keeps the wake behaviour of a collapsed ball unchanged', () => {
+    const settings = settingsWith()
+    const child = fakeChild()
+    const page: VoicePageMessage[] = []
+    const voice = new VoiceController({
+      settings: () => settings,
+      presence: () => ({ wake: true, asr: true, tts: true }),
+      now: () => 0,
+      send: (message) => { page.push(message) },
+      open: () => child.link,
+    })
+    voice.start()
+    child.emit({ type: 'mic', open: true })
+    assert.equal(voice.listenMode(), 'wake')
+    child.emit({ type: 'wake' })
+    assert.equal(page.some((message) => message.type === 'pin'), true, 'a collapsed ball pins itself on a wake')
+    voice.close()
+  })
+})

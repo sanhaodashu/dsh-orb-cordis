@@ -597,10 +597,10 @@ body.expand-up #transcript {
   display: none;
 }
 
-/* The two conversation-switch controls while this conversation's agent holds a turn. The action
- * still runs so the notice can explain itself; see the click guards in shell.js. */
-body.work-locked #history,
-body.work-locked #new-conversation {
+/* The history control while this conversation's agent holds a turn. The action still runs so
+ * the notice can explain itself; see the click guard in shell.js. New Chat stays at full
+ * strength: it stops this turn and then starts a clean conversation. */
+body.work-locked #history {
   opacity: 0.45;
 }
 
@@ -710,6 +710,44 @@ body.tcc-gating #selection-chip {
  * visibility and keeps showing the microphone level. */
 body.running #voice-meter {
   visibility: visible;
+}
+
+/* The voice guide: one prominent line that says whether voice input is open and what
+ * to say. It is a normal flex child, so it takes its own space instead of covering the
+ * transcript; expand-down flips it to the composer's other side. Never takes a click. */
+#voice-guide {
+  flex: none;
+  box-sizing: border-box;
+  margin: 6px 8px;
+  padding: 5px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--input-bg);
+  color: var(--black);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  text-align: center;
+  pointer-events: none;
+}
+
+#voice-guide[hidden] {
+  display: none;
+}
+
+body.expand-down #voice-guide {
+  order: -1;
+}
+
+#voice-guide[data-kind="command"],
+#voice-guide[data-kind="interject"] {
+  border-color: #8ec5ff;
+  box-shadow: 0 0 0 1px rgba(126, 190, 255, 0.4);
+}
+
+#voice-guide[data-kind="stopping"] {
+  border-color: #e6a23c;
+  background: color-mix(in srgb, #e6a23c 14%, var(--input-bg));
 }
 
 #selection-chip {

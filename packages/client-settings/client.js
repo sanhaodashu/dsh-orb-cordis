@@ -214,6 +214,10 @@ window.__ModuleLoader__.load({
       commandDesc: '把说的话识别成文字交给悬浮球，也可以中途插话或让它退下。',
       interjectKeyword: '插话关键词',
       interjectHint: '按拼音匹配，同音字自动生效，不需要另填别名。',
+      newChatKeyword: '新开对话口令',
+      newChatKeywordHint: '说出这个词就新开一个对话窗口，不会走大模型。留空表示不启用。',
+      newChatPhrases: '其它新开对话口令',
+      newChatPhrasesHint: '一行一条，同义口令。留空表示不启用。',
       dismissPhrases: '退下口令',
       dismissHint: '两个字以上的口令按拼音匹配，同音字自动生效。',
       dismissReply: '退下后的回复语',
@@ -548,6 +552,10 @@ window.__ModuleLoader__.load({
       commandDesc: 'Speech becomes text for the ball; you can also interject or dismiss it.',
       interjectKeyword: 'Interjection keyword',
       interjectHint: 'Matched by pinyin; homophones work automatically, no aliases needed.',
+      newChatKeyword: 'New-chat keyword',
+      newChatKeywordHint: 'Say this word to open a new chat window; it never reaches the model. Empty means off.',
+      newChatPhrases: 'Other new-chat keywords',
+      newChatPhrasesHint: 'One per line, synonyms of the same command. Empty means off.',
       dismissPhrases: 'Dismiss phrases',
       dismissHint: 'Phrases of two or more syllables match by pinyin; homophones work automatically.',
       dismissReply: 'Reply after dismiss',
@@ -2585,6 +2593,8 @@ window.__ModuleLoader__.load({
       wakeReply: '我在',
       commandEnabled: true,
       interjectKeyword: '大肥鱼',
+      newChatKeyword: '新开对话',
+      newChatPhrases: [],
       dismissPhrases: ['你退下吧', '退下吧'],
       dismissReply: '好的，再见',
       ttsEnabled: true,
@@ -2614,6 +2624,8 @@ window.__ModuleLoader__.load({
         wakeReply: typeof item.wakeReply === 'string' ? item.wakeReply : VOICE_DEFAULTS.wakeReply,
         commandEnabled: typeof item.commandEnabled === 'boolean' ? item.commandEnabled : VOICE_DEFAULTS.commandEnabled,
         interjectKeyword: typeof item.interjectKeyword === 'string' ? item.interjectKeyword : VOICE_DEFAULTS.interjectKeyword,
+        newChatKeyword: typeof item.newChatKeyword === 'string' ? item.newChatKeyword : VOICE_DEFAULTS.newChatKeyword,
+        newChatPhrases: Array.isArray(item.newChatPhrases) ? item.newChatPhrases : VOICE_DEFAULTS.newChatPhrases,
         dismissPhrases: Array.isArray(item.dismissPhrases) ? item.dismissPhrases : VOICE_DEFAULTS.dismissPhrases,
         dismissReply: typeof item.dismissReply === 'string' ? item.dismissReply : VOICE_DEFAULTS.dismissReply,
         ttsEnabled: typeof item.ttsEnabled === 'boolean' ? item.ttsEnabled : VOICE_DEFAULTS.ttsEnabled,
@@ -2915,6 +2927,7 @@ window.__ModuleLoader__.load({
       function save(patch) {
         const merged = { ...voice, ...draftRef.current, ...patch }
         if (typeof merged.wakeWords === 'string') merged.wakeWords = splitLines(merged.wakeWords)
+        if (typeof merged.newChatPhrases === 'string') merged.newChatPhrases = splitLines(merged.newChatPhrases)
         if (typeof merged.dismissPhrases === 'string') merged.dismissPhrases = splitLines(merged.dismissPhrases)
         void mutate('/.dsh-orb/voice', merged)
       }
@@ -3251,6 +3264,8 @@ window.__ModuleLoader__.load({
         panelSwitch(text.commandToggle, voice.commandEnabled === true, commandLocks, (enabled) => save({ commandEnabled: enabled })),
         h('div', { className: 'dsh-orb-set-voice-fields' },
           textInput(text.interjectKeyword, 'interjectKeyword', commandLocks, text.interjectHint),
+          textInput(text.newChatKeyword, 'newChatKeyword', commandLocks, text.newChatKeywordHint),
+          linesInput(text.newChatPhrases, 'newChatPhrases', commandLocks, text.newChatPhrasesHint),
           linesInput(text.dismissPhrases, 'dismissPhrases', commandLocks, text.dismissHint),
           textInput(text.dismissReply, 'dismissReply', dismissReplyLocks, null)),
         modelFooter('asr', text.downloadAsr))

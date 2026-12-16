@@ -89,6 +89,24 @@ export function isDismiss(text: string, phrases: readonly string[]): boolean {
 }
 
 /**
+ * True when the utterance contains one of the configured "new chat" phrases.
+ *
+ * The semantics are the same as {@link isDismiss}: the phrase counts when it
+ * appears anywhere in the sentence as a complete substring, and whitespace,
+ * punctuation, width, and Latin case are ignored on both sides. A two-syllable
+ * or longer phrase also matches its toneless pinyin homophone, because the
+ * recognizer mangles these short commands often enough that an exact match
+ * would drop half of them.
+ *
+ * An empty list never matches: the feature is off until the user fills in a
+ * phrase, and a sentence must never open a new conversation by accident.
+ */
+export function isNewChat(text: string, phrases: readonly string[]): boolean {
+  return containsAny(text, phrases)
+    || phrases.some((phrase) => syllables(phrase).length >= 2 && containsPhonetic(text, phrase))
+}
+
+/**
  * True when the utterance contains any interject keyword, including a toneless
  * pinyin homophone and (for three syllables or more) one wrong non-final syllable.
  * Aliases are extra spellings for the same keyword, so a near-miss such as
@@ -105,4 +123,44 @@ function syllables(text: string): string[] {
   return pinyin(cleaned, { toneType: 'none', type: 'array', nonZh: 'consecutive' })
     .map((part) => part.trim())
     .filter((part) => part.length > 0)
+}
+
+/**
+ * True when the utterance carries a wake word.
+ *
+ * The wake word is normally the door into a conversation while the ball is
+ * collapsed. While the agent is working the door is the interjection keyword,
+ * and a user who says the wake word there expects the same thing: to be heard.
+ * The match is the same containment as {@link isInterject}, so an ASR homophone
+ * of a multi-syllable wake word still counts.
+ *
+ * An empty list never matches: with no wake word configured there is nothing
+ * to hear.
+ */
+export function isWakeWord(text: string, words: readonly string[]): boolean {
+  return words.some((word) => {
+    const phrase = word.trim()
+    if (!phrase) return false
+    return containsAny(text, [phrase]) || (syllables(phrase).length >= 3 && containsKeywordPhonetic(text, phrase))
+  })
+}
+
+/**
+ * The text that follows a leading wake word, or an empty string when the
+ * utterance is only the wake word.
+ *
+ * {@link stripWakePrefix} in the host handles the same job for commands, but it
+ * returns the whole sentence when nothing matched, which cannot tell "no wake
+ * word here" from "the wake word and nothing after it". A wake word on its own
+ * is a valid interruption with no new instruction, so the two cases must be
+ * distinguishable.
+ */
+export function wakeRemainder(text: string, words: readonly string[]): string {
+  const spoken = text.trim()
+  for (const word of words) {
+    const phrase = word.trim()
+    if (!phrase || !spoken.startsWith(phrase)) continue
+    return spoken.slice(phrase.length).trim()
+  }
+  return ''
 }

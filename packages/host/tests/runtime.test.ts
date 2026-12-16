@@ -460,6 +460,46 @@ describe('ball control socket', { concurrency: 1 }, () => {
     }
   })
 
+  it('force New Chat stops the running turn before starting a fresh conversation', async () => {
+    const harness = boot()
+    const client = await connect(harness.runtime)
+    try {
+      client.send({ type: 'prompt', text: '查一下今天的天气' })
+      await waitFor(() => harness.calls.prompt.length === 1)
+      const sessionId = harness.calls.prompt[0]?.sessionId
+      assert.ok(sessionId)
+      const before = harness.calls.create.length
+
+      harness.holdCancel()
+      client.send({ type: 'new', force: true })
+      await waitFor(() => harness.calls.cancel.length === 1)
+      assert.equal(harness.calls.cancel[0]?.sessionId, sessionId)
+      assert.equal(harness.calls.create.length, before, 'the new session waits for the old turn to stop')
+      harness.releaseCancel()
+      await waitFor(() => harness.calls.create.length === before + 1)
+      await waitFor(() => client.messages.some((message) => message.type === 'session' && message.sessionId !== sessionId))
+      assert.equal(harness.calls.create.at(-1)?.agentPreset, 'computer-use')
+    } finally {
+      client.socket.destroy()
+      harness.runtime.halt()
+    }
+  })
+
+  it('does not force-stop the running turn for an unforced new chat request', async () => {
+    const harness = boot()
+    const client = await connect(harness.runtime)
+    try {
+      client.send({ type: 'prompt', text: '查一下今天的天气' })
+      await waitFor(() => harness.calls.prompt.length === 1)
+      client.send({ type: 'new' })
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      assert.equal(harness.calls.cancel.length, 0)
+    } finally {
+      client.socket.destroy()
+      harness.runtime.halt()
+    }
+  })
+
   it('hard-stops a running turn and starts the interjection as a new turn', async () => {
     const harness = boot()
     const client = await connect(harness.runtime)

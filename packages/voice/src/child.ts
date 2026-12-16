@@ -706,12 +706,32 @@ class Engine {
         emit({ type: 'wake' })
         continue
       }
-      if (label !== INTERJECT_LABEL) continue
+      // While the agent works, both keywords mean "I am talking to you": the
+      // interject keyword and a wake word alike. Either one arms the recognizer
+      // so a mangled transcript still counts as the user speaking.
+      if (label !== INTERJECT_LABEL && !this.isWakeLabel(label)) continue
       if (this.vad?.speaking !== true) continue
       if (!this.armedKeyword) debug(`kws armed label=${label} mode=${this.mode}`)
       this.armedKeyword = true
     }
   }
+  /**
+   * Whether a spotter label belongs to the interject keyword or to a wake word.
+   *
+   * Both ride the same acoustic spotter, so the label is the only thing that tells
+   * them apart. The interject keyword carries a fixed label; every wake word keeps
+   * its own phrase as the label, which is what lets a user set the same phrase as
+   * both without the two colliding.
+   */
+  private isWakeLabel(label: string): boolean {
+    if (label === INTERJECT_LABEL) return false
+    const words = this.settings?.wakeWords ?? []
+    return words.some((word) => {
+      const phrase = word.trim().replace(/\s+/g, '_')
+      return phrase !== '' && phrase === label
+    })
+  }
+
 
   private ensureKws(): void {
     const settings = this.settings

@@ -50,8 +50,8 @@ contextBridge.exposeInMainWorld('dshOrb', {
   dismissAgent(id) {
     ipcRenderer.send('orb:agent-dismiss', id)
   },
-  newSession() {
-    ipcRenderer.send('orb:new')
+  newSession(force) {
+    ipcRenderer.send('orb:new', force === true ? true : undefined)
   },
   setPermission(preset) {
     ipcRenderer.send('orb:permission', preset)
@@ -183,7 +183,7 @@ contextBridge.exposeInMainWorld('dshOrb', {
     ipcRenderer.on('orb:voice-hold', (_event, hold) => callback(hold === true))
   },
   onVoiceMode(callback) {
-    ipcRenderer.on('orb:voice-mode', (_event, mode) => callback(mode))
+    ipcRenderer.on('orb:voice-mode', (_event, mode, detail) => callback(mode, detail))
   },
   onVoiceLevel(callback) {
     ipcRenderer.on('orb:voice-level', (_event, level) => callback(level))

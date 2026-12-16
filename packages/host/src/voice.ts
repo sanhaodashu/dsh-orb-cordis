@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
-import { isDismiss, isInterject, normalizeUtterance } from '@dsh-orb/voice/dismiss'
+import { isDismiss, isInterject, isNewChat, isWakeWord, normalizeUtterance, wakeRemainder } from '@dsh-orb/voice/dismiss'
 import { createIdle, stepIdle, type IdleClock } from '@dsh-orb/voice/idle'
 import { holdsDevice, listenMode, transcribing, type ListenMode } from '@dsh-orb/voice/listen'
 import {
@@ -38,6 +38,11 @@ export interface VoicePageMessage {
   readonly hold?: boolean
   readonly text?: string
   readonly mode?: ListenMode
+  /** `voice-mode` detail: the configured interject keyword and the first wake word. */
+  readonly keyword?: string
+  readonly wake?: string
+  /** `voice-mode` detail: the configured "new chat" keyword. */
+  readonly newChat?: string
   readonly value?: number
   /** `voice-speech`: a VAD speech segment is open and this audio is going to ASR. */
   readonly open?: boolean
@@ -64,6 +69,11 @@ export interface VoiceControllerOptions {
   interject?(text: string): void
   /** 和点「停止」相同的执行停止。没有在执行时不做事。 */
   stopTurn?(): void
+  /**
+   * 新开一个对话窗口。orb 会先停掉正在跑的这一轮，再换会话。
+   * 这条路不走大模型，所以它不是一条 prompt。
+   */
+  newChat?(): void
 }
 
 const RESTART_LIMIT = 3
@@ -521,6 +531,18 @@ export class VoiceController {
     return this.mode
   }
 
+  /** The words the page's voice guide puts into its text: the interject keyword and first wake word. */
+  voiceGuide(): { keyword: string, wake: string, newChat: string } {
+    const settings = this.settings()
+    return {
+      keyword: settings.interjectKeyword,
+      wake: settings.wakeWords[0] ?? '',
+      // The page shows this word as the "new chat" hint. An empty word means the
+      // feature is off, and the page must not advertise a command that cannot work.
+      newChat: settings.newChatKeyword,
+    }
+  }
+
   /** Whether the child has an open VAD speech segment. A reloaded page seeds its ASR lamp from this. */
   speaking(): boolean {
     return this.speechOpen
@@ -623,6 +645,8 @@ export class VoiceController {
       const spoken = stripWakePrefix(text, settings.wakeWords)
       if (!spoken) return this.poll()
       if (isDismiss(spoken, settings.dismissPhrases)) return this.dismiss()
+      // 新开对话是固定口令，不是问题：它不走大模型，所以必须在 voice-prompt 之前拦下来。
+      if (this.newChatHit(spoken, settings)) return this.newChat()
       this.options.send({ type: 'voice-prompt', text: spoken })
       this.activity()
       return this.poll()
@@ -630,10 +654,42 @@ export class VoiceController {
     // interject：用原话判，不去唤醒词前缀。否则「你好大肥鱼，……」会被剥掉关键词。
     const spoken = text.trim()
     if (isDismiss(spoken, settings.dismissPhrases)) return this.dismiss()
+    // 执行中也要能说出口令直接新开对话：这时监听模式是 interject 而不是 command，
+    // 但「换一个新窗口」的意思和空闲时一样。
+    if (this.newChatHit(spoken, settings)) return this.newChat()
+    // The wake word is the door into a conversation, so saying it while the agent
+    // works must interrupt the turn the same way the interject keyword does.
+    if (this.wakeDuringTurn(spoken, settings)) return this.interject(wakeRemainder(spoken, settings.wakeWords))
     // `keyword` is the acoustic spotter's evidence that the name was actually spoken;
     // the transcript mangles it («下培鱼» for «大肥鱼») often enough to need both.
     if (keyword || isInterject(spoken, settings.interjectKeyword)) return this.interject(spoken)
     this.poll()
+  }
+
+  /**
+   * Whether the sentence is the user reaching for the wake word during a turn.
+   * The transcript is enough on its own: the wake word is matched with the same
+   * tolerant pinyin rule as the interject keyword, so a mangled name still counts.
+   * The acoustic spotter agrees when it fires, but it can also fire on the
+   * speaker's own playback, so it is not required for the decision.
+   */
+  private wakeDuringTurn(spoken: string, settings: VoiceSettings): boolean {
+    const words = settings.wakeWords
+    if (words.length === 0) return false
+    return isWakeWord(spoken, words)
+  }
+
+  /**
+   * Whether the sentence carries the "new chat" command.
+   *
+   * The fixed keyword and its synonyms are one list: a user who says「开个新对话」
+   * means the same as「新开对话」. An empty keyword simply contributes nothing, so a
+   * user who clears the fixed word but keeps a synonym still gets the command.
+   */
+  private newChatHit(spoken: string, settings: VoiceSettings): boolean {
+    // A host that predates the field has no list at all; the fixed keyword still works.
+    const phrases = [settings.newChatKeyword, ...(settings.newChatPhrases ?? [])]
+    return isNewChat(spoken, phrases)
   }
 
   /** 开口之后出现了「硬性关掉」的情况，这句就不要了。只是执行结束、正文播完这种变化不算。 */
@@ -662,6 +718,25 @@ export class VoiceController {
     const reply = this.localReply(this.settings().dismissReply)
     if (reply) this.apply({ type: 'local', text: reply })
     this.requestUnpin()
+    this.poll()
+  }
+
+  /**
+   * New chat by voice: stop the speaker, hand the request to the host, and stay on the ball.
+   *
+   * This is not a dismissal, so the ball keeps its panel instead of unpining — the user
+   * asked for a fresh conversation window, not for the ball to go away. The host stops the
+   * running turn first (force), so the old turn's remaining text must not be spoken while
+   * the session is being replaced.
+   */
+  private newChat(): void {
+    debug(`newChat busy=${this.agentBusy} live=${this.live}`)
+    if (this.agentBusy) {
+      this.muted = true
+      this.stopping = true
+    }
+    this.apply({ type: 'stop' })
+    this.options.newChat?.()
     this.poll()
   }
 
@@ -889,7 +964,7 @@ export class VoiceController {
     this.mode = mode
     this.device = device
     this.link?.send({ type: 'listen', mode, seedMs, device })
-    this.options.send({ type: 'voice-mode', mode })
+    this.options.send({ type: 'voice-mode', mode, ...this.voiceGuide() })
     if (!transcribing(mode)) this.options.send({ type: 'voice-level', value: 0 })
   }
 

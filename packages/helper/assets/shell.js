@@ -58,7 +58,15 @@ const zh = {
   lassoDismissed: '已取消圈选截图',
   workLocked: '悬浮球 Agent 执行期间不能切换对话',
   historyLocked: 'Agent 执行期间不能查看历史对话',
-  newLocked: 'Agent 执行期间不能新建对话',
+  newAfterStop: '新建对话（会先停止当前任务）',
+  newStopping: '正在停止当前任务并新建对话…',
+  voiceGuideCommand: '正在听你说 · 直接说，说完自动发送',
+  voiceGuideInterject: '正在执行 · 说「{keyword}」可打断并发送新指令',
+  voiceGuideWake: '说「{wake}」唤醒',
+  voiceGuideNewChat: '说「{newchat}」可以新开一个对话窗口',
+  voiceGuideQuestion: '提问卡等待回答 · 语音已暂停，请在卡片上作答',
+  voiceGuideStopping: '已收到插话 · 正在停止当前任务…',
+  voiceGuideOff: 'Agent 执行中 · 当前不能语音输入（可在设置→悬浮球→语音开启）',
   tccTitle: '使用桌面 agent 需要两项 Mac 权限',
   tccAppHint: '在列表里打开 {name}。',
   tccScreenName: '屏幕录制',
@@ -134,7 +142,15 @@ const en = {
   lassoDismissed: 'Screen selection removed',
   workLocked: 'Cannot switch conversations while the floating-ball agent is working',
   historyLocked: 'History is unavailable while the agent is working',
-  newLocked: 'A new conversation cannot start while the agent is working',
+  newAfterStop: 'New chat (stops the current task first)',
+  newStopping: 'Stopping the current task and starting a new chat…',
+  voiceGuideCommand: 'Listening · just speak — it sends when you finish',
+  voiceGuideInterject: 'Working · say “{keyword}” to interrupt and send a new instruction',
+  voiceGuideWake: 'Say “{wake}” to wake up',
+  voiceGuideNewChat: 'Say “{newchat}” to open a new chat window',
+  voiceGuideQuestion: 'Question card waiting · voice is paused — answer on the card',
+  voiceGuideStopping: 'Interjection received · stopping the current task…',
+  voiceGuideOff: 'Agent is working · voice input is unavailable (turn it on in Settings → Floating ball → Voice)',
   tccTitle: 'Desktop agent needs two Mac permissions',
   tccAppHint: 'In the list, turn on {name}.',
   tccScreenName: 'Screen Recording',
@@ -330,6 +346,7 @@ function main() {
   const prompt = document.querySelector('#prompt')
   const composer = document.querySelector('#composer')
   const voiceMeter = document.querySelector('#voice-meter')
+  const voiceGuide = document.querySelector('#voice-guide')
   applyStaticText()
 
   let expanded = false
@@ -337,6 +354,13 @@ function main() {
   let voiceHold = false
   /** Which column the host is listening on; the meter is only for `command`. */
   let voiceMode = 'off'
+  /** The configured interject keyword / first wake word, from the voice-mode detail. */
+  let voiceKeyword = '大肥鱼'
+  let voiceWake = '你好大肥鱼'
+  /** The configured "new chat" keyword; empty means the command is off. */
+  let voiceNewChat = '新开对话'
+  /** Just heard the interject keyword: the old turn is being stopped for the new one. */
+  let voiceStopping = false
   /** Smoothed 0..1 microphone level, already throttled by the child. */
   let voiceLevel = 0
   /** The VAD has an open speech segment: this audio is going to ASR, not just the meter. */
@@ -565,6 +589,8 @@ function main() {
 
   function setRunning(next, interrupted = false) {
     running = next
+    // A turn boundary ends any "stopping the previous task" window.
+    voiceStopping = false
     if (pageClosed()) return
     // A turn starting while the lasso confirm frame is still open must not let the
     // agent's first screenshot include this chrome. Cancel the frame first.
@@ -794,12 +820,13 @@ function main() {
   }
 
   /**
-   * Lock the two conversation-switch controls while this conversation's agent works.
+   * Lock the history control while this conversation's agent works. New Chat stays usable:
+   * it asks the host to stop this turn first and then starts a blank conversation, which is
+   * how the user clears the context.
    *
-   * A turn belongs to the conversation the panel shows, and that conversation is the only one
-   * allowed to operate the desktop: switching away mid-turn would hand the screen to another
-   * conversation and strip this one's tools halfway through its work. Everything else on the panel
-   * — the composer, the permission chip, history rows already on screen — stays usable.
+   * Switching to another conversation mid-turn would hand the screen to another conversation
+   * and strip this one's tools halfway through its work. Everything else on the panel — the
+   * composer, the permission chip, history rows already on screen — stays usable.
    * @param locked - whether the agent currently holds a turn.
    */
   function setWorkLocked(locked) {
@@ -812,7 +839,7 @@ function main() {
   /** Tooltips are the only explanation available to a pointer that never clicks. */
   function applyLockedLabels() {
     historyButton.title = workLocked ? messages.historyLocked : messages.history
-    newConversation.title = workLocked ? messages.newLocked : messages.fresh
+    newConversation.title = workLocked ? messages.newAfterStop : messages.fresh
   }
 
   /**
@@ -851,11 +878,50 @@ function main() {
     return expanded && (running || voiceHold)
   }
 
+  function fillVoiceGuide(template) {
+    return template
+      .replaceAll('{keyword}', voiceKeyword)
+      .replaceAll('{wake}', voiceWake)
+      .replaceAll('{newchat}', voiceNewChat)
+  }
+
+  /**
+   * The "new chat" hint, or nothing when the command is off.
+   * An empty keyword means the user turned the feature off, so the ball must not
+   * advertise a word that would do nothing.
+   */
+  function voiceNewChatHint() {
+    if (voiceNewChat === '') return ''
+    return fillVoiceGuide(messages.voiceGuideNewChat)
+  }
+
+  /** What the voice guide should say right now; undefined hides it. */
+  function voiceGuideState() {
+    if (voiceStopping) return { kind: 'stopping', text: messages.voiceGuideStopping }
+    if (voiceMode === 'command') {
+      const hint = voiceNewChatHint()
+      return { kind: 'command', text: hint === '' ? messages.voiceGuideCommand : `${messages.voiceGuideCommand} · ${hint}` }
+    }
+    if (voiceMode === 'interject') {
+      const hint = voiceNewChatHint()
+      const base = fillVoiceGuide(messages.voiceGuideInterject)
+      return { kind: 'interject', text: hint === '' ? base : `${base} · ${hint}` }
+    }
+    if (voiceMode === 'wake') return { kind: 'wake', text: fillVoiceGuide(messages.voiceGuideWake) }
+    if (voiceMode === 'off' && asking()) return { kind: 'question', text: messages.voiceGuideQuestion }
+    if (voiceMode === 'off' && running) return { kind: 'off', text: messages.voiceGuideOff }
+    return undefined
+  }
+
   /**
    * The voice-input meter sits on the composer's top edge. It stays up whenever
    * transcription is open, including while the agent is still working. Its dot is
    * the ASR lamp: dim while the input is armed, lit while a speech segment is going
    * to the recognizer.
+   *
+   * The same trigger also renders the voice guide: a plain-language line that says
+   * whether the user can talk now and, while busy, how to interrupt. It is text
+   * only and never takes the pointer.
    */
   function renderVoiceMeter() {
     if (voiceMeter === null) return
@@ -865,6 +931,16 @@ function main() {
     voiceMeter.classList.toggle('speech', active && voiceSpeech)
     const level = active ? Math.max(0, Math.min(1, voiceLevel)) : 0
     voiceMeter.style.setProperty('--voice-level', level.toFixed(3))
+    if (voiceGuide === null) return
+    const guide = voiceGuideState()
+    voiceGuide.hidden = guide === undefined
+    if (guide === undefined) {
+      voiceGuide.removeAttribute('data-kind')
+    } else {
+      voiceGuide.textContent = guide.text
+      voiceGuide.dataset.kind = guide.kind
+    }
+    document.body.classList.toggle('has-voice-guide', guide !== undefined)
   }
 
   function reportPinned() {
@@ -2948,13 +3024,10 @@ function main() {
     setHistoryOpen(!historyOpen)
   })
   newConversation.addEventListener('click', () => {
-    if (workLocked) {
-      showHint(messages.workLocked)
-      return
-    }
+    if (workLocked) showHint(messages.newStopping)
     setHistoryOpen(false)
     setPermissionOpen(false)
-    api.newSession()
+    api.newSession(workLocked === true)
     prompt.focus()
   })
   stop.addEventListener('click', () => { api.stop() })
@@ -3018,8 +3091,15 @@ function main() {
   api.onPin?.(() => { void pinFromHost() })
   api.onUnpin?.(() => { unpinFromHost() })
   api.onVoiceHold?.((hold) => { applyVoiceHold(hold) })
-  api.onVoiceMode?.((mode) => {
-    const next = mode === 'command' || mode === 'interject' ? mode : 'off'
+  api.onVoiceMode?.((mode, detail) => {
+    const next = mode === 'command' || mode === 'interject' || mode === 'wake' ? mode : 'off'
+    if (voiceMode === 'interject' && next === 'off' && running) voiceStopping = true
+    if (next !== 'off') voiceStopping = false
+    if (detail && typeof detail === 'object') {
+      if (typeof detail.keyword === 'string' && detail.keyword.trim() !== '') voiceKeyword = detail.keyword.trim()
+      if (typeof detail.wake === 'string' && detail.wake.trim() !== '') voiceWake = detail.wake.trim()
+      if (typeof detail.newChat === 'string') voiceNewChat = detail.newChat.trim()
+    }
     if (voiceMode === 'off' && next !== 'off') voiceLevel = 0
     if (next === 'off') voiceSpeech = false
     voiceMode = next

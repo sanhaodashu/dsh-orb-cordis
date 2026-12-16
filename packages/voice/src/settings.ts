@@ -37,6 +37,13 @@ export interface VoiceSettings {
   commandEnabled: boolean
   /** 执行和正文播报期间，整句带出这个词就算插话。空字符串表示执行和播报期间不听。 */
   interjectKeyword: string
+  /**
+   * 一条固定口令：说出它就新开一个对话窗口，不走大模型。
+   * 空字符串表示不启用——用户也可以只留同义口令而把固定口令清空。
+   */
+  newChatKeyword: string
+  /** 固定口令的同义说法，一行一条。空列表表示没有额外的说法。 */
+  newChatPhrases: string[]
   /** Whole-utterance dismiss phrases. Empty means dismiss is off. */
   dismissPhrases: string[]
   /** Spoken after dismiss. Empty means silence. */
@@ -72,6 +79,8 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   wakeReply: '我在呢',
   commandEnabled: true,
   interjectKeyword: '大肥鱼',
+  newChatKeyword: '新开对话',
+  newChatPhrases: [],
   dismissPhrases: ['你退下吧', '退下吧', '退一下吧'],
   dismissReply: '好的，再见',
   ttsEnabled: true,
@@ -127,6 +136,8 @@ export function parseVoiceSettings(value: unknown, options: ParseVoiceOptions = 
     wakeReply: text(item.wakeReply, DEFAULT_VOICE_SETTINGS.wakeReply, REPLY_CHARS),
     commandEnabled: flag(item.commandEnabled, DEFAULT_VOICE_SETTINGS.commandEnabled),
     interjectKeyword: text(item.interjectKeyword, DEFAULT_VOICE_SETTINGS.interjectKeyword, PHRASE_CHARS),
+    newChatKeyword: text(item.newChatKeyword, DEFAULT_VOICE_SETTINGS.newChatKeyword, PHRASE_CHARS),
+    newChatPhrases: phrases(item.newChatPhrases, DEFAULT_VOICE_SETTINGS.newChatPhrases),
     dismissPhrases: phrases(item.dismissPhrases, DEFAULT_VOICE_SETTINGS.dismissPhrases),
     dismissReply: text(item.dismissReply, DEFAULT_VOICE_SETTINGS.dismissReply, REPLY_CHARS),
     ttsEnabled: flag(item.ttsEnabled, DEFAULT_VOICE_SETTINGS.ttsEnabled),
@@ -145,6 +156,7 @@ function clone(settings: VoiceSettings): VoiceSettings {
   return {
     ...settings,
     wakeWords: [...settings.wakeWords],
+    newChatPhrases: [...settings.newChatPhrases],
     dismissPhrases: [...settings.dismissPhrases],
   }
 }

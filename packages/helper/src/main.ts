@@ -357,9 +357,9 @@ ipcMain.on('orb:agent-dismiss', (event, sessionId) => {
   if (typeof sessionId === 'string') write({ type: 'agent-dismiss', sessionId })
 })
 
-ipcMain.on('orb:new', (event) => {
+ipcMain.on('orb:new', (event, force) => {
   if (!fromBall(event)) return
-  write({ type: 'new' })
+  write(force === true ? { type: 'new', force: true } : { type: 'new' })
 })
 
 ipcMain.on('orb:permission', (event, preset) => {
@@ -721,7 +721,19 @@ function deliver(message: unknown): void {
   if (record.type === 'voice-mode') {
     const mode = (record as { mode?: unknown }).mode
     if (mode === 'off' || mode === 'wake' || mode === 'command' || mode === 'interject') {
-      win.webContents.send('orb:voice-mode', mode)
+      const keyword = (record as { keyword?: unknown }).keyword
+      const wake = (record as { wake?: unknown }).wake
+      const newChat = (record as { newChat?: unknown }).newChat
+      const detail = {
+        ...(typeof keyword === 'string' && keyword !== '' ? { keyword } : {}),
+        ...(typeof wake === 'string' && wake !== '' ? { wake } : {}),
+        // The "new chat" keyword travels with the other guide words: the page shows it
+        // as a hint. Unlike the other two it also travels when it is empty: an empty
+        // keyword means the user turned the command off, and the page has to learn that
+        // or it would keep advertising a word that does nothing.
+        ...(typeof newChat === 'string' ? { newChat } : {}),
+      }
+      win.webContents.send('orb:voice-mode', mode, detail)
     }
     return
   }
